@@ -6,8 +6,9 @@ use std::{
 
 use bitcode::{Decode, Encode};
 use derive_more::{AsRef, Constructor, Display, Error, From, IsVariant};
+use tokio::{io, net::lookup_host};
 
-use crate::server::{NETWORK_PORT, PeerId};
+use crate::server::NETWORK_PORT;
 
 pub const MAX_SHARE_NAME_LENGTH: usize = 256;
 
@@ -53,6 +54,10 @@ impl FromStr for ShareLocator {
             None => (s, None),
         };
 
+        if share_name.is_empty() {
+            return Err(ShareLocatorParseError::NoShareName);
+        }
+
         Ok(Self {
             authority,
             share_name: share_name.parse()?,
@@ -83,6 +88,21 @@ impl From<(SocketAddr, ShareName)> for ShareLocator {
 pub struct Authority {
     pub domain: Domain,
     pub port: Option<u16>,
+}
+
+impl Authority {
+    pub async fn to_socket_addrs(&self) -> io::Result<Vec<SocketAddr>> {
+        let port = self.port.unwrap_or(NETWORK_PORT);
+
+        match &self.domain {
+            Domain::DnsName(dns_name) => lookup_host((dns_name.0.to_string(), port))
+                .await
+                .map(|i| i.into_iter().collect()),
+            Domain::Ip(ip_addr) => lookup_host((*ip_addr, port))
+                .await
+                .map(|i| i.into_iter().collect()),
+        }
+    }
 }
 
 impl fmt::Display for Authority {
@@ -121,7 +141,7 @@ impl FromStr for Authority {
 pub enum AuthorityParseError {
     #[display("Failed to parse the port number")]
     InvalidPort,
-    DomainParse(ValueTooLong),
+    DomainParse(InvalidDnsNameError),
 }
 
 impl From<SocketAddr> for Authority {
@@ -134,37 +154,108 @@ impl From<SocketAddr> for Authority {
 }
 
 #[derive(Encode, Decode, Clone, Debug, Display, IsVariant, PartialEq, Eq, PartialOrd, Ord)]
-#[display("{_0}")]
 pub enum Domain {
-    #[display("localhost")]
-    Local,
-    PeerId(PeerId),
-    Remote(String),
+    #[display("{_0}")]
+    DnsName(DnsName),
+    #[display("{_0}")]
+    Ip(IpAddr),
 }
 
 impl FromStr for Domain {
-    type Err = ValueTooLong;
+    type Err = InvalidDnsNameError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const MAX_DNS_AUTHORITY_LENGTH: usize = 256;
-        if s.len() > MAX_DNS_AUTHORITY_LENGTH {
-            return Err(ValueTooLong(MAX_DNS_AUTHORITY_LENGTH));
+        if let Ok(ip_addr) = IpAddr::from_str(s) {
+            return Ok(ip_addr.into());
         }
 
-        Ok(Self::Remote(s.to_string()))
+        DnsName::from_str(s).map(Self::DnsName)
     }
 }
 
-impl From<SocketAddr> for Domain {
-    fn from(value: SocketAddr) -> Self {
-        Self::Remote(value.to_string())
-    }
-}
+#[derive(Encode, Decode, Clone, Debug, Display, Error, PartialEq, Eq)]
+#[display("DNS name is invalid")]
+pub struct InvalidDnsNameError;
 
 impl From<IpAddr> for Domain {
     fn from(value: IpAddr) -> Self {
-        Self::Remote(value.to_string())
+        Self::Ip(value)
     }
+}
+
+#[derive(Encode, Decode, Clone, Debug, Display, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DnsName(String);
+
+impl FromStr for DnsName {
+    type Err = InvalidDnsNameError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        validate_dns_name(s.as_bytes()).map(|_| Self(s.to_string()))
+    }
+}
+
+const fn validate_dns_name(input: &[u8]) -> Result<(), InvalidDnsNameError> {
+    enum State {
+        Start,
+        Next,
+        NumericOnly { len: usize },
+        NextAfterNumericOnly,
+        Subsequent { len: usize },
+        Hyphen { len: usize },
+    }
+
+    use State::*;
+    let mut state = Start;
+
+    /// "Labels must be 63 characters or less."
+    const MAX_LABEL_LENGTH: usize = 63;
+
+    /// https://devblogs.microsoft.com/oldnewthing/20120412-00/?p=7873
+    const MAX_NAME_LENGTH: usize = 253;
+
+    if input.len() > MAX_NAME_LENGTH {
+        return Err(InvalidDnsNameError);
+    }
+
+    let mut idx = 0;
+    while idx < input.len() {
+        let ch = input[idx];
+        state = match (state, ch) {
+            (Start | Next | NextAfterNumericOnly | Hyphen { .. }, b'.') => {
+                return Err(InvalidDnsNameError);
+            }
+            (Subsequent { .. }, b'.') => Next,
+            (NumericOnly { .. }, b'.') => NextAfterNumericOnly,
+            (Subsequent { len } | NumericOnly { len } | Hyphen { len }, _)
+                if len >= MAX_LABEL_LENGTH =>
+            {
+                return Err(InvalidDnsNameError);
+            }
+            (Start | Next | NextAfterNumericOnly, b'0'..=b'9') => NumericOnly { len: 1 },
+            (NumericOnly { len }, b'0'..=b'9') => NumericOnly { len: len + 1 },
+            (Start | Next | NextAfterNumericOnly, b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
+                Subsequent { len: 1 }
+            }
+            (Subsequent { len } | NumericOnly { len } | Hyphen { len }, b'-') => {
+                Hyphen { len: len + 1 }
+            }
+            (
+                Subsequent { len } | NumericOnly { len } | Hyphen { len },
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'0'..=b'9',
+            ) => Subsequent { len: len + 1 },
+            _ => return Err(InvalidDnsNameError),
+        };
+        idx += 1;
+    }
+
+    if matches!(
+        state,
+        Start | Hyphen { .. } | NumericOnly { .. } | NextAfterNumericOnly
+    ) {
+        return Err(InvalidDnsNameError);
+    }
+
+    Ok(())
 }
 
 #[derive(Encode, Decode, AsRef, Clone, Debug, Display, PartialEq, Eq, PartialOrd, Ord)]

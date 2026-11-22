@@ -1,26 +1,72 @@
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
 };
 
+use bimap::BiBTreeMap;
 use bitcode::{Decode, Encode};
-use derive_more::{Display, Error};
-use tokio::sync::RwLock;
+use derive_more::{Deref, Display, Error};
+use tokio::{io, sync::RwLock, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+use tracing::info;
 
 use crate::{
     common::{
         PeersDto, RemoteSharesDto,
-        shares::{ShareLocator, ShareName},
+        shares::{Authority, ShareLocator, ShareName},
     },
-    server::{SERVER_CANCEL, peer::PeerId},
+    server::{
+        SERVER_CANCEL,
+        peer::{self, PeerId, PeerReq, call::CallPeerError},
+    },
 };
 
-pub type SharedState = Arc<RwLock<State>>;
+// pub type SharedState = Arc<RwLock<State>>;
+#[derive(Clone, Deref)]
+pub struct SharedState(Arc<RwLock<State>>);
+
+impl SharedState {
+    pub fn new(endpoint: quinn::Endpoint) -> Self {
+        Self(Arc::new(RwLock::new(State::new(endpoint))))
+    }
+
+    pub async fn call_peer(&self, authority: Authority) -> Result<PeerId, CallPeerError> {
+        let sockets = authority.to_socket_addrs().await?;
+        let read_lock = self.read().await;
+        for sock in &sockets {
+            if let Some(peer_id) = read_lock.peer_sockets.get_by_right(sock) {
+                // TODO this should prolong the timout timer
+                return Ok(peer_id.to_owned());
+            }
+        }
+
+        let mut set: JoinSet<_> = sockets
+            .into_iter()
+            .map(|s| {
+                let endpoint = read_lock.endpoint.clone();
+                async move {
+                    let conn = endpoint.connect(s, "")?.await?;
+                    anyhow::Ok(conn)
+                }
+            })
+            .collect();
+
+        while let Some(conn) = set.join_next().await {
+            info!("{conn:#?}");
+            if let Ok(Ok(conn)) = conn {
+                info!("{conn:#?}");
+            }
+        }
+
+        todo!()
+    }
+}
 
 pub struct State {
     peers: BTreeMap<PeerId, Peer>,
+    peer_sockets: BiBTreeMap<PeerId, SocketAddr>,
     remote_shares: BTreeMap<ShareLocator, RemoteShare>,
     local_shares: BTreeMap<ShareName, Share>,
 
@@ -31,6 +77,7 @@ impl State {
     pub fn new(endpoint: quinn::Endpoint) -> Self {
         Self {
             peers: Default::default(),
+            peer_sockets: Default::default(),
             remote_shares: Default::default(),
             local_shares: Default::default(),
             endpoint,
@@ -53,6 +100,10 @@ impl State {
         // }
         //
         // PeersDto(data)
+    }
+
+    pub fn get_peer(&self, peer_id: &PeerId) -> Option<&Peer> {
+        self.peers.get(peer_id)
     }
 
     pub fn remote_shares_dto(&self) -> RemoteSharesDto {
@@ -89,17 +140,16 @@ impl State {
     }
 
     pub fn create_share(&mut self, mut share: Share) -> Result<(), StateError> {
-        todo!()
-        // let common_name = share.name;
-        // let entry = self.local_shares.entry(common_name);
-        // match entry {
-        //     Entry::Vacant(entry) => {
-        //         share.name = entry.key().clone();
-        //         entry.insert(share);
-        //         Ok(())
-        //     }
-        //     Entry::Occupied(_) => Err(RepeatedShare),
-        // }
+        let share_name = share.name;
+        let entry = self.local_shares.entry(share_name);
+        match entry {
+            Entry::Vacant(entry) => {
+                share.name = entry.key().clone();
+                entry.insert(share);
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(StateError::RepeatedShare),
+        }
     }
 
     pub fn remove_share(&mut self, name: &ShareName) -> Result<(), StateError> {
@@ -150,12 +200,14 @@ impl State {
 pub enum StateError {
     #[display("Established a second connection to a peer")]
     PeerAlreadyConnected,
+    #[display("Share with this name already exists")]
+    RepeatedShare,
 }
 
 #[derive(Clone, Debug)]
 pub struct Peer {
     pub peer_id: PeerId,
-    pub conn: quinn::Connection,
+    conn: quinn::Connection,
     pub cancel_token: CancellationToken,
     /// Shares of the peer that we are using
     used_remote_shares: BTreeSet<ShareName>,
@@ -172,6 +224,23 @@ impl Peer {
             used_remote_shares: Default::default(),
             used_shares: Default::default(),
         }
+    }
+
+    pub fn peer_conn(&self) -> PeerConn {
+        PeerConn {
+            inner: self.conn.clone(),
+        }
+    }
+}
+
+pub struct PeerConn {
+    inner: quinn::Connection,
+}
+
+impl PeerConn {
+    pub async fn list_shares(&self) -> io::Result<Vec<ShareName>> {
+        let channel = self.inner.open_bi().await?;
+        peer::ListShares.send(channel).await
     }
 }
 

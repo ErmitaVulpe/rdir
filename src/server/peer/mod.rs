@@ -2,17 +2,22 @@ use core::fmt;
 use std::{str::FromStr, time::Duration};
 
 use anyhow::Context;
-use bitcode::{Decode, Encode};
+use bitcode::{Decode, Encode, decode, encode};
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use derive_more::{Display, Error};
+use derive_more::{Display, Error, IsVariant};
+use futures::{SinkExt, StreamExt};
 use quinn::{Connection, RecvStream, SendStream, rustls::pki_types::CertificateDer};
-use tokio::spawn;
-use tokio_util::{sync::CancellationToken, time::FutureExt};
+use tokio::{io, spawn};
+use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken, time::FutureExt};
 use tracing::{error, info, warn};
 
-use crate::server::{
-    identity::peer_id_from_certder,
-    state::{Peer, SharedState},
+use crate::{
+    common::shares::ShareName,
+    server::{
+        SERVER_CANCEL,
+        identity::peer_id_from_certder,
+        state::{Peer, SharedState},
+    },
 };
 
 pub mod call;
@@ -102,7 +107,10 @@ pub async fn accept_peers(state: SharedState) {
             accept_peer_channels(conn, peer_id, state, cancel_token).await;
         });
     }
-    warn!("Main endpoint got closed prematurely. Daemon will stop accepting new peers");
+
+    if !SERVER_CANCEL.is_cancelled() {
+        warn!("Main endpoint got closed prematurely. Daemon will stop accepting new peers");
+    }
 }
 
 async fn accept_peer_channels(
@@ -134,5 +142,40 @@ async fn handle_peer_channel(
     peer_id: PeerId,
     state: SharedState,
 ) {
+    let stream = io::join(channel.1, channel.0);
+    let mut stream = LengthDelimitedCodec::builder()
+        .length_field_type::<u16>()
+        .new_framed(stream);
     info!("ACCEPTED PEER CHANNEL :D");
+}
+
+#[derive(Encode, Decode, Clone, Debug)]
+enum PeerChannelReq {
+    ListShares,
+}
+
+pub trait PeerReq {
+    type Resp;
+
+    async fn send(self, channel: (SendStream, RecvStream)) -> io::Result<Self::Resp>;
+}
+
+pub struct ListShares;
+
+impl PeerReq for ListShares {
+    type Resp = Vec<ShareName>;
+
+    async fn send(self, channel: (SendStream, RecvStream)) -> io::Result<Self::Resp> {
+        let stream = io::join(channel.1, channel.0);
+        let mut stream = LengthDelimitedCodec::builder()
+            .length_field_type::<u16>()
+            .new_framed(stream);
+
+        stream
+            .send(encode(&PeerChannelReq::ListShares).as_slice())
+            .await?;
+        let resp_bytes = stream.next().await.ok_or(io::ErrorKind::UnexpectedEof)??;
+
+        decode::<Self::Resp>(&resp_bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
 }

@@ -12,7 +12,6 @@ use tokio::{
     select,
     signal::unix::{SignalKind, signal},
     spawn,
-    sync::RwLock,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
@@ -22,7 +21,7 @@ use crate::{
     common::shares::ValueTooLong,
     server::{
         peer::call::CallPeerError,
-        state::{State, StateError},
+        state::{SharedState, StateError},
     },
 };
 
@@ -62,24 +61,25 @@ pub fn run(args: Args, std_listener: std::os::unix::net::UnixListener) -> anyhow
 
 async fn main(args: &Args, std_listener: std::os::unix::net::UnixListener) -> anyhow::Result<()> {
     let identity = identity::Identity::load_or_new(args.get_state_dir()?)?;
+    let (server_config, peer_id) = identity.into_server_config()?;
+    info!(%peer_id, "Starting server");
 
     std_listener.set_nonblocking(true)?;
     let unix_listener =
         UnixListener::from_std(std_listener).context("Failed to bind the unix socket")?;
 
-    let socket_addr = args
-        .tcp_socket
-        .unwrap_or(SocketAddr::new([0; 4].into(), NETWORK_PORT));
+    let socket_addr = args.quic_socket.unwrap_or(SocketAddr::new(
+        args.quic_addr.unwrap_or([0; 4].into()),
+        NETWORK_PORT,
+    ));
 
-    let (server_config, peer_id) = identity.into_server_config()?;
     let server_config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(
         Arc::new(server_config),
     )?));
-    let endpoint = quinn::Endpoint::server(server_config, socket_addr)?;
+    let endpoint = quinn::Endpoint::server(server_config, socket_addr)
+        .context("Failed to start the QUIC endpoint")?;
 
-    let state = Arc::new(RwLock::new(State::new(endpoint)));
-
-    info!("Starting server with local peer id: {peer_id}");
+    let state = SharedState::new(endpoint);
 
     spawn(SERVER_CANCEL.run_until_cancelled(ipc::accpet_client(unix_listener, state.clone())));
     spawn(SERVER_CANCEL.run_until_cancelled(peer::accept_peers(state)));

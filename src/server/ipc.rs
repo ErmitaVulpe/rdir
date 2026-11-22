@@ -52,9 +52,10 @@ async fn handle_client(stream: UnixStream, state: &SharedState) {
     let result: Result<ServerResponse, ServerError> = async {
         match message {
             ClientMessage::Connect(message) => match message {
-                ConnectMessage::Ls => {
-                    let shares = state.read().await.remote_shares_dto();
-                    Ok(ServerResponse::LsMountedShares(shares))
+                ConnectMessage::Ls { authority } => {
+                    let a = state.call_peer(authority).await?;
+                    let a = state.read().await.get_peer(&a);
+                    todo!("List shares that remote is sharing");
                 }
                 ConnectMessage::Mount { path, name } => {
                     validate_path(&path)?;
@@ -97,11 +98,8 @@ async fn handle_client(stream: UnixStream, state: &SharedState) {
                             .parse()?
                     };
                     let share = Share::new(name, path);
-                    debug!("WAITING FOR LOCK");
                     let mut lock = state.write().await;
-                    debug!("GOT LOCK");
                     lock.create_share(share)?;
-                    debug!("REACHED THIS");
                     Ok(ServerResponse::Ok)
                 }
             },

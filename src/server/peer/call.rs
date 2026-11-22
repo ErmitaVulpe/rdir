@@ -7,7 +7,7 @@ use crate::{
     server::{PeerId, state::SharedState},
 };
 
-pub async fn call_peer(authority: Authority, state: SharedState) -> Result<(), CallPeerError> {
+pub async fn call_peer(authority: Authority) -> Result<PeerId, CallPeerError> {
     todo!()
 }
 
@@ -16,11 +16,13 @@ pub enum CallPeerError {
     #[display("Connection timed out")]
     Timeout,
     #[display("IO error: {_0}")]
-    Io(
-        #[error(ignore)]
-        #[from(io::Error)]
-        String,
-    ),
+    Io(#[error(ignore)] String),
+}
+
+impl From<io::Error> for CallPeerError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value.to_string())
+    }
 }
 
 // /// returns whether this stream spawned a long-lived task

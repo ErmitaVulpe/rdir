@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 
 use anyhow::{Context, Result as AnyResult};
 use backoff::{ExponentialBackoffBuilder, backoff::Backoff};
@@ -43,7 +43,16 @@ impl Client {
             .send_command(&ClientMessage::from(&args))
             .timeout(IPC_TIMEOUT)
             .await
-            .map_err(|_| anyhow::anyhow!("Timed out, server sent no response"))??;
+            .map_err(|_| anyhow::anyhow!("Timed out, server sent no response"))?
+            .map_err(|e| match e.kind() {
+                ErrorKind::ConnectionReset => anyhow::anyhow!(
+                    "Server failed to initialize, check logs for more information at: {}",
+                    args.get_logs_dir()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|e| e.to_string())
+                ),
+                _ => e.into(),
+            })?;
         print!("{resp}");
         Ok(())
     }

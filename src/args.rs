@@ -1,10 +1,14 @@
-use std::{fs::canonicalize, net::SocketAddr, path::PathBuf};
+use std::{
+    fs::canonicalize,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
 
 use clap::{Parser, Subcommand, ValueHint};
 use derive_more::IsVariant;
 use tokio::io;
 
-use crate::common::shares::{ShareLocator, ShareName};
+use crate::common::shares::{Authority, ShareLocator, ShareName};
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -29,17 +33,26 @@ pub struct Args {
         value_hint=ValueHint::DirPath,
     )]
     pub state_dir: Option<PathBuf>,
-    /// Server UDP bind socket
-    #[arg(env = "RDIR_MAIN_SOCKET", global = true, long = "main-socket")]
-    pub tcp_socket: Option<SocketAddr>,
+    /// Server UDP socket to bind for QUIC comunication
+    #[arg(env = "RDIR_QUIC_SOCKET", global = true, long = "quic-socket")]
+    pub quic_socket: Option<SocketAddr>,
+    /// Server UDP IP address to bind for QUIC comunication
+    #[arg(
+        env = "RDIR_QUIC_ADDRESS",
+        global = true,
+        long = "quic-address",
+        conflicts_with = "quic_socket"
+    )]
+    pub quic_addr: Option<IpAddr>,
 }
 
 impl Args {
     pub fn should_server_start(&self) -> bool {
         match &self.command {
             Command::Connect { command } => match command {
-                ConnectCommand::Ls => false,
-                ConnectCommand::Mount { .. } | ConnectCommand::Unmount { .. } => true,
+                ConnectCommand::Ls { .. }
+                | ConnectCommand::Mount { .. }
+                | ConnectCommand::Unmount { .. } => true,
             },
             Command::Discover => true,
             Command::Share { command } => match command {
@@ -111,9 +124,9 @@ pub enum Command {
 
 #[derive(Debug, IsVariant, Subcommand)]
 pub enum ConnectCommand {
-    /// List used remote shares
+    /// List shares of a given remote
     #[command(short_flag = 'l', alias = "l")]
-    Ls,
+    Ls { authority: Authority },
     /// Mount a new remote share
     #[command(short_flag = 'm', alias = "m")]
     Mount {
