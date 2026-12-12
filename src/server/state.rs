@@ -35,6 +35,8 @@ impl SharedState {
     pub async fn call_peer(&self, authority: Authority) -> Result<PeerId, CallPeerError> {
         let sockets = authority.to_socket_addrs().await?;
         let read_lock = self.read().await;
+
+        // Check if a peer connected by this socket currently exists
         for sock in &sockets {
             if let Some(peer_id) = read_lock.peer_sockets.get_by_right(sock) {
                 // TODO this should prolong the timout timer
@@ -47,7 +49,7 @@ impl SharedState {
             .map(|s| {
                 let endpoint = read_lock.endpoint.clone();
                 async move {
-                    let conn = endpoint.connect(s, "")?.await?;
+                    let conn = endpoint.connect(s, "localhost")?.await?;
                     anyhow::Ok(conn)
                 }
             })

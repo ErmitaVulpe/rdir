@@ -145,7 +145,7 @@ impl<E: Into<ServerError>> From<Result<(), E>> for ServerResponse {
     fn from(value: Result<(), E>) -> Self {
         match value {
             Ok(()) => Self::Ok,
-            Err(err) => Self::Err(ServerError::from(err.into())),
+            Err(err) => Self::Err(err.into()),
         }
     }
 }

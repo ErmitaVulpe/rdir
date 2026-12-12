@@ -22,9 +22,10 @@ futures = { version = "0.3.31", default-features = false, features = ["async-awa
 lz4 = "1.28.1"
 nix = { version = "0.31.1", features = ["fs", "process", "user"] }
 pem = "4.0.0"
-quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-ring"] }
-rcgen = "0.14.10"
+quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 rustls-pemfile = "2.2.0"
+rustls-webpki = { version = "0.103.17", features = ["aws-lc-rs"] }
 tokio = { version = "1.49.0", features = ["full"] }
 tokio-util = { version = "0.7.18", features = ["codec", "compat", "io", "time"] }
 tracing = { version = "0.1.44", features = ["release_max_level_debug"] }

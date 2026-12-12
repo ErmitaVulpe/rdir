@@ -4,7 +4,7 @@ use std::{str::FromStr, time::Duration};
 use anyhow::Context;
 use bitcode::{Decode, Encode, decode, encode};
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use derive_more::{Display, Error, IsVariant};
+use derive_more::{Display, Error};
 use futures::{SinkExt, StreamExt};
 use quinn::{Connection, RecvStream, SendStream, rustls::pki_types::CertificateDer};
 use tokio::{io, spawn};
@@ -84,7 +84,7 @@ pub async fn accept_peers(state: SharedState) {
                 let peer_cert: Box<Vec<CertificateDer>> = peer_identity
                     .downcast()
                     .map_err(|_| anyhow::anyhow!("Failed to downcast peer identity"))?;
-                peer_id_from_certder(peer_cert.get(0).context("Peer gave no certificate")?)
+                peer_id_from_certder(peer_cert.first().context("Peer gave no certificate")?)
                     .context("Failed to get peer id from peer cert")
             })();
 

@@ -5,7 +5,7 @@ use nix::{
     unistd::{ForkResult, fork, setsid},
 };
 use tokio::io;
-use tracing::{error, level_filters::LevelFilter};
+use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::{
@@ -56,14 +56,20 @@ fn init_logs(args: &Args) -> io::Result<WorkerGuard> {
         .with_max_level(LevelFilter::DEBUG)
         .with_writer(non_blocking)
         .init();
-    std::panic::set_hook(Box::new(move |panic_info| {
-        error!(
-            message = %panic_info,
-            "panic occurred"
-        );
-    }));
+    panic::panic_hook();
 
     Ok(guard)
+}
+
+mod panic {
+    pub(super) fn panic_hook() {
+        std::panic::set_hook(Box::new(|panic_info| {
+            tracing::error!(
+                message = %panic_info,
+                "panic occurred"
+            );
+        }));
+    }
 }
 
 pub fn clean_up(args: &Args) {

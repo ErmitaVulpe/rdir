@@ -7,11 +7,15 @@ use std::{
 };
 
 use derive_more::{Display, Error, From, IsVariant};
-use quinn::rustls::{
-    self, ServerConfig,
-    crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
-    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
-    server::danger::ClientCertVerifier,
+use quinn::{
+    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+    rustls::{
+        self, ServerConfig,
+        client::danger::ServerCertVerifier,
+        crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+        server::danger::ClientCertVerifier,
+    },
 };
 use x509_parser::error::X509Error;
 
@@ -25,7 +29,7 @@ pub struct Identity {
 
 impl Identity {
     pub fn new() -> Result<Self, IdentityError> {
-        let signing_key = rcgen::KeyPair::generate()?;
+        let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let mut cert_params = rcgen::CertificateParams::default();
         // By default it's filled with a CN
         cert_params.distinguished_name = Default::default();
@@ -118,12 +122,37 @@ impl Identity {
         Ok(())
     }
 
-    pub fn into_server_config(self) -> Result<(ServerConfig, PeerId), IdentityError> {
+    pub fn into_server_config(
+        self,
+    ) -> Result<(quinn::ServerConfig, quinn::ClientConfig, PeerId), IdentityError> {
         let Self { peer_id, cert, key } = self;
-        let server_config = ServerConfig::builder()
-            .with_client_cert_verifier(Arc::new(ClientVerifier::new()?))
-            .with_single_cert(vec![cert], key.into())?;
-        Ok((server_config, peer_id))
+        let provider = CryptoProvider::get_default().unwrap().to_owned();
+        let verifier = Arc::new(Verifier::new()?);
+        let alpn = vec![b"rd".to_vec()];
+
+        let mut rustls_server_config = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(verifier.clone())
+            .with_single_cert(vec![cert.clone()], key.clone_key().into())?;
+        rustls_server_config.alpn_protocols = alpn.clone();
+        let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+            QuicServerConfig::try_from(Arc::new(rustls_server_config)).unwrap(),
+        ));
+
+        let mut rustls_client_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(vec![cert], key.into())
+            .unwrap();
+        rustls_client_config.alpn_protocols = alpn;
+        let client_config = quinn::ClientConfig::new(Arc::new(
+            QuicClientConfig::try_from(rustls_client_config).unwrap(),
+        ));
+
+        Ok((server_config, client_config, peer_id))
     }
 }
 
@@ -153,11 +182,11 @@ pub enum IdentityError {
 }
 
 #[derive(Debug)]
-struct ClientVerifier {
+struct Verifier {
     supported_algs: WebPkiSupportedAlgorithms,
 }
 
-impl ClientVerifier {
+impl Verifier {
     /// Returns None if no default crypto provider is found
     fn new() -> Result<Self, IdentityError> {
         let crypto = CryptoProvider::get_default().ok_or(IdentityError::NoCryptoProvider)?;
@@ -167,7 +196,7 @@ impl ClientVerifier {
     }
 }
 
-impl ClientCertVerifier for ClientVerifier {
+impl ClientCertVerifier for Verifier {
     fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
         &[]
     }
@@ -230,7 +259,8 @@ impl ClientCertVerifier for ClientVerifier {
                 rustls::CertificateError::InvalidPurpose,
             ));
         }
-        todo!()
+
+        Ok(rustls::server::danger::ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -253,5 +283,41 @@ impl ClientCertVerifier for ClientVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.supported_algs.supported_schemes()
+    }
+}
+
+impl ServerCertVerifier for Verifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Self::verify_client_cert(self, end_entity, intermediates, now)?;
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        ClientCertVerifier::verify_tls12_signature(self, message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        ClientCertVerifier::verify_tls13_signature(self, message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        ClientCertVerifier::supported_verify_schemes(self)
     }
 }

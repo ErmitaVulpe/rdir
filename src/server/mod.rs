@@ -1,12 +1,15 @@
-use std::{
-    net::SocketAddr,
-    sync::{Arc, LazyLock},
-};
+use std::{net::SocketAddr, sync::LazyLock};
 
 use anyhow::Context;
 use bitcode::{Decode, Encode};
 use derive_more::{Display, Error, From, IsVariant};
-use quinn::crypto::rustls::QuicServerConfig;
+use quinn::rustls::{
+    SignatureScheme,
+    crypto::{
+        CryptoProvider, WebPkiSupportedAlgorithms,
+        aws_lc_rs::{default_provider, kx_group},
+    },
+};
 use tokio::{
     net::UnixListener,
     select,
@@ -60,8 +63,10 @@ pub fn run(args: Args, std_listener: std::os::unix::net::UnixListener) -> anyhow
 }
 
 async fn main(args: &Args, std_listener: std::os::unix::net::UnixListener) -> anyhow::Result<()> {
+    install_default_crypto();
+
     let identity = identity::Identity::load_or_new(args.get_state_dir()?)?;
-    let (server_config, peer_id) = identity.into_server_config()?;
+    let (server_config, client_config, peer_id) = identity.into_server_config()?;
     info!(%peer_id, "Starting server");
 
     std_listener.set_nonblocking(true)?;
@@ -73,11 +78,9 @@ async fn main(args: &Args, std_listener: std::os::unix::net::UnixListener) -> an
         NETWORK_PORT,
     ));
 
-    let server_config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(
-        Arc::new(server_config),
-    )?));
-    let endpoint = quinn::Endpoint::server(server_config, socket_addr)
+    let mut endpoint = quinn::Endpoint::server(server_config, socket_addr)
         .context("Failed to start the QUIC endpoint")?;
+    endpoint.set_default_client_config(client_config);
 
     let state = SharedState::new(endpoint);
 
@@ -86,6 +89,20 @@ async fn main(args: &Args, std_listener: std::os::unix::net::UnixListener) -> an
 
     await_shutdown().await;
     Ok(())
+}
+
+fn install_default_crypto() {
+    static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+        all: &[webpki::aws_lc_rs::ML_DSA_65],
+        mapping: &[(SignatureScheme::ML_DSA_65, &[webpki::aws_lc_rs::ML_DSA_65])],
+    };
+
+    let _ = CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768],
+        signature_verification_algorithms: SUPPORTED_SIG_ALGS,
+        ..default_provider()
+    }
+    .install_default();
 }
 
 async fn await_shutdown() {
