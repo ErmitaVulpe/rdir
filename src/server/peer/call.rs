@@ -13,6 +13,8 @@ pub async fn call_peer(authority: Authority) -> Result<PeerId, CallPeerError> {
 
 #[derive(Encode, Decode, Clone, Debug, Display, Error, From, IsVariant)]
 pub enum CallPeerError {
+    #[display("No peer reached through the given address")]
+    NoPeerReached,
     #[display("Connection timed out")]
     Timeout,
     #[display("IO error: {_0}")]

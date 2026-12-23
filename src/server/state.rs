@@ -10,7 +10,6 @@ use bitcode::{Decode, Encode};
 use derive_more::{Deref, Display, Error};
 use tokio::{io, sync::RwLock, task::JoinSet};
 use tokio_util::sync::CancellationToken;
-use tracing::info;
 
 use crate::{
     common::{
@@ -44,6 +43,7 @@ impl SharedState {
             }
         }
 
+        // If not connection to this authority exists, try each IP
         let mut set: JoinSet<_> = sockets
             .into_iter()
             .map(|s| {
@@ -54,15 +54,23 @@ impl SharedState {
                 }
             })
             .collect();
+        drop(read_lock);
 
         while let Some(conn) = set.join_next().await {
-            info!("{conn:#?}");
             if let Ok(Ok(conn)) = conn {
-                info!("{conn:#?}");
+                set.abort_all();
+                let peer_id = PeerId::try_from(&conn).unwrap();
+                let mut lock = self.write().await;
+
+                lock.peer_sockets
+                    .insert(peer_id.clone(), conn.remote_address());
+                let peer = Peer::new(conn, peer_id.clone());
+                lock.peers.insert(peer_id.clone(), peer);
+                return Ok(peer_id);
             }
         }
 
-        todo!()
+        Err(CallPeerError::NoPeerReached)
     }
 }
 

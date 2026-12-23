@@ -87,6 +87,7 @@ impl From<&ShareCommand> for ShareMessage {
 #[derive(Encode, Decode, Clone, Debug, From, IsVariant)]
 pub enum ServerResponse {
     Err(ServerError),
+    LsPeerShares(Vec<ShareName>),
     LsMountedShares(RemoteSharesDto),
     LsShares(BTreeMap<ShareName, Share>),
     Ok,
@@ -103,6 +104,12 @@ impl fmt::Display for ServerResponse {
         match self {
             ServerResponse::Err(err) => {
                 writeln!(f, "error: {:?}", anyhow::Error::from(err.clone()))
+            }
+            Self::LsPeerShares(shares) => {
+                for share in shares {
+                    writeln!(f, "{share}")?;
+                }
+                Ok(())
             }
             ServerResponse::LsMountedShares(remote_shares_dto) => write!(f, "{remote_shares_dto}"),
             ServerResponse::LsShares(shares) => {

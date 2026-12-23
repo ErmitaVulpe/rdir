@@ -46,7 +46,7 @@ impl Identity {
 
         let cert = cert.der().to_owned();
         Ok(Identity {
-            peer_id: peer_id_from_certder(&cert)?,
+            peer_id: (&cert).try_into()?,
             cert,
             key: PrivatePkcs8KeyDer::<'static>::from(signing_key.serialize_der()),
         })
@@ -89,7 +89,7 @@ impl Identity {
             return Err(IdentityError::InvalidIdentityFile);
         };
 
-        let peer_id = peer_id_from_certder(&cert)?;
+        let peer_id = PeerId::try_from(&cert)?;
 
         if peer_id != specified_peer_id {
             return Err(IdentityError::PeerIdDoesntMatch);
@@ -154,11 +154,6 @@ impl Identity {
 
         Ok((server_config, client_config, peer_id))
     }
-}
-
-pub fn peer_id_from_certder(cert: &CertificateDer<'_>) -> Result<PeerId, IdentityError> {
-    let parsed_cert = x509_parser::parse_x509_certificate(cert)?.1;
-    Ok(PeerId::from_raw_pubkey(parsed_cert.public_key().raw))
 }
 
 #[derive(Debug, Display, Error, From, IsVariant)]

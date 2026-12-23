@@ -138,4 +138,6 @@ pub enum ServerError {
     PathNotDir,
     #[display("Path needs to be absolute")]
     RelativePath,
+    #[display("IO error while communicating with a peer: {_0}")]
+    PeerIo(#[error(ignore)] String),
 }

@@ -53,9 +53,13 @@ async fn handle_client(stream: UnixStream, state: &SharedState) {
         match message {
             ClientMessage::Connect(message) => match message {
                 ConnectMessage::Ls { authority } => {
-                    let a = state.call_peer(authority).await?;
-                    let a = state.read().await.get_peer(&a);
-                    todo!("List shares that remote is sharing");
+                    let peer_id = state.call_peer(authority).await?;
+                    let peer_conn = state.read().await.get_peer(&peer_id).unwrap().peer_conn();
+                    let remote_shares = peer_conn
+                        .list_shares()
+                        .await
+                        .map_err(|e| ServerError::PeerIo(e.to_string()))?;
+                    Ok(ServerResponse::LsPeerShares(remote_shares))
                 }
                 ConnectMessage::Mount { path, name } => {
                     validate_path(&path)?;

@@ -4,7 +4,7 @@ use std::{str::FromStr, time::Duration};
 use anyhow::Context;
 use bitcode::{Decode, Encode, decode, encode};
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use derive_more::{Display, Error};
+use derive_more::{Display, Error, From};
 use futures::{SinkExt, StreamExt};
 use quinn::{Connection, RecvStream, SendStream, rustls::pki_types::CertificateDer};
 use tokio::{io, spawn};
@@ -15,7 +15,6 @@ use crate::{
     common::shares::ShareName,
     server::{
         SERVER_CANCEL,
-        identity::peer_id_from_certder,
         state::{Peer, SharedState},
     },
 };
@@ -45,9 +44,46 @@ impl FromStr for PeerId {
     }
 }
 
+impl TryFrom<&CertificateDer<'_>> for PeerId {
+    type Error = x509_parser::asn1_rs::Err<x509_parser::error::X509Error>;
+
+    fn try_from(value: &CertificateDer<'_>) -> Result<Self, Self::Error> {
+        let parsed_cert = x509_parser::parse_x509_certificate(value)?.1;
+        Ok(PeerId::from_raw_pubkey(parsed_cert.public_key().raw))
+    }
+}
+
 #[derive(Display, Debug, Error)]
 #[display("Invalid peer ID")]
 pub struct PeerIdParseError;
+
+impl TryFrom<&quinn::Connection> for PeerId {
+    type Error = PeerIdTryFromQuinnConnectionError;
+
+    fn try_from(value: &quinn::Connection) -> Result<Self, Self::Error> {
+        let ident = value
+            .peer_identity()
+            .ok_or(PeerIdTryFromQuinnConnectionError::NoValue)?;
+        let chain = ident
+            .downcast::<Vec<quinn::rustls::pki_types::CertificateDer>>()
+            .map_err(|_| PeerIdTryFromQuinnConnectionError::DowncastError)?;
+        debug_assert_eq!(
+            chain.len(),
+            1,
+            "Peer should always send just their certificate"
+        );
+        Ok(PeerId::try_from(&chain[0])?)
+    }
+}
+
+#[derive(Display, Debug, Error, From)]
+pub enum PeerIdTryFromQuinnConnectionError {
+    #[display("Peer sent no identity")]
+    NoValue,
+    #[display("Couldn't downcast the peer certificate")]
+    DowncastError,
+    InvalidCert(x509_parser::asn1_rs::Err<x509_parser::error::X509Error>),
+}
 
 impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,7 +110,7 @@ pub async fn accept_peers(state: SharedState) {
                     return;
                 }
                 Err(error) => {
-                    info!("{error}");
+                    info!(%error);
                     return;
                 }
             };
@@ -84,7 +120,7 @@ pub async fn accept_peers(state: SharedState) {
                 let peer_cert: Box<Vec<CertificateDer>> = peer_identity
                     .downcast()
                     .map_err(|_| anyhow::anyhow!("Failed to downcast peer identity"))?;
-                peer_id_from_certder(peer_cert.first().context("Peer gave no certificate")?)
+                PeerId::try_from(peer_cert.first().context("Peer gave no certificate")?)
                     .context("Failed to get peer id from peer cert")
             })();
 
@@ -146,7 +182,35 @@ async fn handle_peer_channel(
     let mut stream = LengthDelimitedCodec::builder()
         .length_field_type::<u16>()
         .new_framed(stream);
-    info!("ACCEPTED PEER CHANNEL :D");
+
+    let req_raw = match stream.next().await {
+        Some(Ok(val)) => val,
+        Some(Err(err)) => {
+            error!(%peer_id, error = %err, "Failed to receive a request from peer");
+            return;
+        }
+        None => {
+            info!(%peer_id, "Opened a new stream and instantly closed it");
+            return;
+        }
+    };
+
+    let Ok(req) = decode::<PeerChannelReq>(&req_raw) else {
+        error!(%peer_id, "Peer sent an invalid request");
+        return;
+    };
+
+    match req {
+        PeerChannelReq::ListShares => {
+            let lock = state.read().await;
+            let names = lock.get_share_names();
+            let bytes = encode(&names);
+            let result = stream.send(bytes.as_slice()).await;
+            if let Err(err) = result {
+                error!(%peer_id, error = %err, "Failed to send an init response");
+            }
+        }
+    }
 }
 
 #[derive(Encode, Decode, Clone, Debug)]
