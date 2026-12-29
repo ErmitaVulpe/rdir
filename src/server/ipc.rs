@@ -1,14 +1,13 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use tokio::{
     net::{UnixListener, UnixStream},
     spawn,
 };
 use tokio_util::time::FutureExt;
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 
 use crate::{
-    client::IPC_TIMEOUT,
     common::{
         ClientMessage, ConnectMessage, ServerResponse, ShareMessage, ipc::IpcStream,
         shares::ShareLocator,
@@ -19,22 +18,29 @@ use crate::{
     },
 };
 
+pub const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub async fn accpet_client(listener: UnixListener, state: SharedState) {
+    // client_id is only for more readable logs
+    let mut client_id = 0;
+
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
                 let state_clone = state.clone();
                 spawn(async move {
-                    handle_client(stream, &state_clone).await;
+                    handle_client(stream, &state_clone, client_id).await;
                     state_clone.read().await.try_close_server();
                 });
+                client_id += 1;
             }
             Err(e) => error!("Error while accepting a local client: {e}"),
         }
     }
 }
 
-async fn handle_client(stream: UnixStream, state: &SharedState) {
+#[tracing::instrument(skip(stream, state))]
+async fn handle_client(stream: UnixStream, state: &SharedState, client_id: u64) {
     let mut stream = IpcStream::new_server(stream);
     let message = match stream.read_command().timeout(IPC_TIMEOUT).await {
         Ok(Ok(val)) => val,
@@ -49,7 +55,7 @@ async fn handle_client(stream: UnixStream, state: &SharedState) {
     };
     debug!("Client sent: {message:?}");
 
-    let result: Result<ServerResponse, ServerError> = async {
+    let command_handling = async {
         match message {
             ClientMessage::Connect(message) => match message {
                 ConnectMessage::Ls { authority } => {
@@ -108,14 +114,21 @@ async fn handle_client(stream: UnixStream, state: &SharedState) {
                 }
             },
         }
-    }
-    .await;
+    };
 
-    let resp = result.unwrap_or_else(ServerResponse::from);
-    if let ServerResponse::Err(e) = &resp {
-        error!("Error while handling local client request: {e}");
+    tokio::select! {
+        _ = stream.await_close() => {
+            info!("Client cancelled the request");
+        }
+
+        resp = command_handling => {
+            let resp = resp.unwrap_or_else(ServerResponse::from);
+            if let ServerResponse::Err(e) = &resp {
+                error!("Error while handling local client request: {e}");
+            }
+            let _ = stream.write_respone(&resp).await;
+        }
     }
-    let _ = stream.write_respone(&resp).await;
 }
 
 async fn mount_share(

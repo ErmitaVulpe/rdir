@@ -60,6 +60,18 @@ impl IpcStream<Server> {
     }
 }
 
+impl<T> IpcStream<T> {
+    /// Returns Ready only when peer closes the connection
+    /// This consumes any data sent by the peer
+    pub async fn await_close(&mut self) {
+        while let Some(frame) = self.inner.next().await {
+            if frame.is_err() {
+                break;
+            }
+        }
+    }
+}
+
 fn length_delimited(stream: UnixStream) -> Framed<UnixStream, LengthDelimitedCodec> {
     LengthDelimitedCodec::builder()
         .length_field_type::<u16>()
