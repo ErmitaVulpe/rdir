@@ -5,7 +5,7 @@ use derive_more::{From, IsVariant};
 
 use crate::{
     args::{Args, ConnectCommand, ShareCommand},
-    common::shares::{Authority, ShareLocator, ShareName},
+    common::{shares::ShareName, url::UrlDto},
     server::{
         PeerId, ServerError,
         state::{RemoteShare, Share},
@@ -14,6 +14,7 @@ use crate::{
 
 pub mod ipc;
 pub mod shares;
+pub mod url;
 
 #[derive(Encode, Decode, Clone, Debug, IsVariant)]
 pub enum ClientMessage {
@@ -39,20 +40,20 @@ impl From<&Args> for ClientMessage {
 
 #[derive(Encode, Decode, Clone, Debug, IsVariant)]
 pub enum ConnectMessage {
-    Ls { authority: Authority },
-    Mount { path: String, name: ShareLocator },
+    Ls { server_url: UrlDto },
+    Mount { path: String, url: UrlDto },
     Unmount { name: ShareName },
 }
 
 impl From<&ConnectCommand> for ConnectMessage {
     fn from(value: &ConnectCommand) -> Self {
         match &value {
-            ConnectCommand::Ls { authority } => Self::Ls {
-                authority: authority.clone(),
+            ConnectCommand::Ls { url } => Self::Ls {
+                server_url: url.dto(),
             },
-            ConnectCommand::Mount { name, path } => Self::Mount {
+            ConnectCommand::Mount { path, url } => Self::Mount {
                 path: path.to_string_lossy().to_string(),
-                name: name.clone(),
+                url: url.dto(),
             },
             ConnectCommand::Unmount { name } => Self::Unmount { name: name.clone() },
         }

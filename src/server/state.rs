@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     common::{
         PeersDto, RemoteSharesDto,
-        shares::{Authority, ShareLocator, ShareName},
+        shares::ShareName,
+        url::{ServerUrl, ShareUrl},
     },
     server::{
         SERVER_CANCEL,
@@ -31,8 +32,8 @@ impl SharedState {
         Self(Arc::new(RwLock::new(State::new(endpoint))))
     }
 
-    pub async fn call_peer(&self, authority: Authority) -> Result<PeerId, CallPeerError> {
-        let sockets = authority.to_socket_addrs().await?;
+    pub async fn call_peer(&self, server_url: ServerUrl) -> Result<PeerId, CallPeerError> {
+        let sockets = server_url.socket_addrs().await?;
         let read_lock = self.read().await;
 
         // Check if a peer connected by this socket currently exists
@@ -77,7 +78,7 @@ impl SharedState {
 pub struct State {
     peers: BTreeMap<PeerId, Peer>,
     peer_sockets: BiBTreeMap<PeerId, SocketAddr>,
-    remote_shares: BTreeMap<ShareLocator, RemoteShare>,
+    remote_shares: BTreeMap<ShareUrl, RemoteShare>,
     local_shares: BTreeMap<ShareName, Share>,
 
     endpoint: quinn::Endpoint,

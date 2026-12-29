@@ -3,11 +3,11 @@ use derive_more::{Display, Error, From, IsVariant};
 use tokio::io;
 
 use crate::{
-    common::shares::Authority,
+    common::url::ServerUrl,
     server::{PeerId, state::SharedState},
 };
 
-pub async fn call_peer(authority: Authority) -> Result<PeerId, CallPeerError> {
+pub async fn call_peer(authority: ServerUrl) -> Result<PeerId, CallPeerError> {
     todo!()
 }
 

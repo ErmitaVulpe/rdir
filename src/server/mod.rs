@@ -21,7 +21,7 @@ use tracing::{error, info};
 
 use crate::{
     args::Args,
-    common::shares::ValueTooLong,
+    common::{shares::ValueTooLong, url::UrlParseError},
     server::{
         peer::call::CallPeerError,
         state::{SharedState, StateError},
@@ -138,6 +138,7 @@ pub enum ServerError {
     PathNotDir,
     #[display("Path needs to be absolute")]
     RelativePath,
+    Url(UrlParseError),
     #[display("IO error while communicating with a peer: {_0}")]
     PeerIo(#[error(ignore)] String),
 }

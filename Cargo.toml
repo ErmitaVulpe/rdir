@@ -31,4 +31,5 @@ tokio-util = { version = "0.7.18", features = ["codec", "compat", "io", "time"] 
 tracing = { version = "0.1.44", features = ["release_max_level_debug"] }
 tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.22", default-features = false, features = ["fmt", "local-time", "registry", "std"] }
+url = "2.5.9"
 x509-parser = "0.18.1"

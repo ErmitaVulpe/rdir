@@ -8,7 +8,10 @@ use clap::{Parser, Subcommand, ValueHint};
 use derive_more::IsVariant;
 use tokio::io;
 
-use crate::common::shares::{Authority, ShareLocator, ShareName};
+use crate::common::{
+    shares::ShareName,
+    url::{ServerUrl, ShareUrl},
+};
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -126,16 +129,12 @@ pub enum Command {
 pub enum ConnectCommand {
     /// List shares of a given remote
     #[command(short_flag = 'l', alias = "l")]
-    Ls { authority: Authority },
+    Ls { url: ServerUrl },
     /// Mount a new remote share
     #[command(short_flag = 'm', alias = "m")]
     Mount {
-        /// Name of the remote share
-        ///
-        /// Specified as: ipv4/example
-        /// or with port: ipv4:port/example
-        #[arg()]
-        name: ShareLocator,
+        /// URL of the remote share
+        url: ShareUrl,
         /// Path to a dir to mount the share
         #[arg(value_hint=ValueHint::DirPath, value_parser=existing_path_parser)]
         path: PathBuf,

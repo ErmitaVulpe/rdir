@@ -9,8 +9,7 @@ use tracing::{debug, error, info};
 
 use crate::{
     common::{
-        ClientMessage, ConnectMessage, ServerResponse, ShareMessage, ipc::IpcStream,
-        shares::ShareLocator,
+        ClientMessage, ConnectMessage, ServerResponse, ShareMessage, ipc::IpcStream, url::ShareUrl,
     },
     server::{
         SERVER_CANCEL, ServerError,
@@ -58,8 +57,8 @@ async fn handle_client(stream: UnixStream, state: &SharedState, client_id: u64) 
     let command_handling = async {
         match message {
             ClientMessage::Connect(message) => match message {
-                ConnectMessage::Ls { authority } => {
-                    let peer_id = state.call_peer(authority).await?;
+                ConnectMessage::Ls { server_url } => {
+                    let peer_id = state.call_peer(server_url.parse()?).await?;
                     let peer_conn = state.read().await.get_peer(&peer_id).unwrap().peer_conn();
                     let remote_shares = peer_conn
                         .list_shares()
@@ -67,9 +66,9 @@ async fn handle_client(stream: UnixStream, state: &SharedState, client_id: u64) 
                         .map_err(|e| ServerError::PeerIo(e.to_string()))?;
                     Ok(ServerResponse::LsPeerShares(remote_shares))
                 }
-                ConnectMessage::Mount { path, name } => {
+                ConnectMessage::Mount { path, url } => {
                     validate_path(&path)?;
-                    mount_share(path, name, state.clone()).await
+                    mount_share(path, url.parse()?, state.clone()).await
                 }
                 ConnectMessage::Unmount { name } => {
                     Ok(state.write().await.exit_remote_share(name).into())
@@ -133,7 +132,7 @@ async fn handle_client(stream: UnixStream, state: &SharedState, client_id: u64) 
 
 async fn mount_share(
     path: String,
-    locator: ShareLocator,
+    url: ShareUrl,
     state: SharedState,
 ) -> Result<ServerResponse, ServerError> {
     todo!()
